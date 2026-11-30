@@ -1,3 +1,112 @@
+
+
+function compareTwoFiles() {
+
+  // ENTER YOUR GOOGLE DRIVE FILE IDs
+  const file1Id = 'ENTER_FILE_1_ID';
+  const file2Id = 'ENTER_FILE_2_ID';
+
+  // Read both files
+  const file1 = SpreadsheetApp.openById(file1Id);
+  const file2 = SpreadsheetApp.openById(file2Id);
+
+  // Compare first sheet in each file
+  const sheet1 = file1.getSheets()[0];
+  const sheet2 = file2.getSheets()[0];
+
+  const data1 = sheet1.getDataRange().getValues();
+  const data2 = sheet2.getDataRange().getValues();
+
+  const maxRows = Math.max(data1.length, data2.length);
+  const maxCols = Math.max(
+    ...data1.map(row => row.length),
+    ...data2.map(row => row.length)
+  );
+
+  // Create comparison report
+  const report = SpreadsheetApp.create('Cell By Cell Comparison Report');
+  const resultSheet = report.getActiveSheet();
+
+  const output = [
+    ['Cell Reference', 'File 1 Value', 'File 2 Value', 'Comparison Status']
+  ];
+
+  const mismatches = [];
+
+  for (let r = 0; r < maxRows; r++) {
+
+    for (let c = 0; c < maxCols; c++) {
+
+      const value1 = data1[r]?.[c] ?? '';
+      const value2 = data2[r]?.[c] ?? '';
+
+      let status;
+
+      if (r >= data1.length || c >= (data1[r]?.length ?? 0)) {
+        status = 'MISSING IN FILE 1';
+      }
+      else if (r >= data2.length || c >= (data2[r]?.length ?? 0)) {
+        status = 'MISSING IN FILE 2';
+      }
+      else if (String(value1).trim() === String(value2).trim()) {
+        status = 'MATCH';
+      }
+      else {
+        status = 'MISMATCH';
+      }
+
+      output.push([
+        columnLetter(c + 1) + (r + 1),
+        value1,
+        value2,
+        status
+      ]);
+
+      if (status !== 'MATCH') {
+        mismatches.push(output.length - 1);
+      }
+    }
+  }
+
+  // Write comparison results
+  resultSheet.getRange(1, 1, output.length, 4)
+    .setValues(output);
+
+  // Format header
+  resultSheet.getRange(1, 1, 1, 4)
+    .setFontWeight('bold');
+
+  // Highlight mismatches
+  mismatches.forEach(row => {
+    resultSheet.getRange(row + 1, 4)
+      .setBackground('#f4cccc');
+  });
+
+  resultSheet.autoResizeColumns(1, 4);
+
+  Logger.log('Comparison completed.');
+  Logger.log('Report URL: ' + report.getUrl());
+  Logger.log('Total mismatches: ' + mismatches.length);
+}
+
+
+// Convert column number to Excel column letter
+function columnLetter(column) {
+
+  let letter = '';
+
+  while (column > 0) {
+    let remainder = (column - 1) % 26;
+    letter = String.fromCharCode(65 + remainder) + letter;
+    column = Math.floor((column - 1) / 26);
+  }
+
+  return letter;
+}
+
+
+
+
 # mta-
 O
 ATM ADJUSTMENTS RECONCILIATION  |  BUSINESS & TECHNICAL DOCUMENTATION
