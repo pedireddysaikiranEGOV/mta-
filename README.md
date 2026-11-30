@@ -523,3 +523,378 @@ END AS reconciliation_status
  
 The order of conditions is intentional: the manual NO exception is evaluated first. The final ELSE branch is a defensive control and should be mapped to the team's approved exception handling rather than silently discarded.
 
+DATA ANALYSIS
+
+ATM Adjustments Reconciliation
+
+Analytical methodology, data preparation, matching logic, status derivation, and validation
+
+
+
+1. Purpose of the data analysis
+The data analysis determines the current disposition of ATM adjustment disputes previously rejected by the daily ATM adjustment process and referred to Retail Operations. It evaluates the latest rejected record for each dispute, determines whether the dispute remains eligible for reprocessing, identifies subsequent activity in the upstream and receiving datasets, and assigns a reconciliation status as of a defined processing date.
+
+The analysis answers four questions: (1) Which rejected disputes remain eligible for follow-up? (2) Has a subsequent source record been loaded? (3) Has the corresponding receiving activity been observed? (4) Which disputes have been confirmed by Retail as not requiring reprocessing?
+
+2. Analytical population and data sources
+The rejected history discussed during development is maintained in COMP_DB_COLLAB.LAB_CTR_DA.ATM_ADJUSTMENTS_REJECTED_DATA. The ATM source/receiving datasets discussed include BARc_DB_COLLAB.LAB_FRAUD_NPI.ATM_ON_US_CASH_CLAIMS_CTR_REPORT and the related ATM_ON_US_CASH_CLAIMS dataset. Confirm the exact physical mapping of these objects to logical Table A and Table B against the production SQL before formal approval.
+
+Source / logical dataset
+
+Analytical role
+
+Relevant attributes
+
+ATM_ADJUSTMENTS_REJECTED_DATA
+
+Rejected records and subsequent reprocessing attempts.
+
+DISPUTE_ID, LOAD_DT, account number, transaction type/date, amount, REPROCESSING_REQUIRED.
+
+Table A – subsequent source activity
+
+Identifies the next qualifying upstream load for a dispute.
+
+DISPUTE_ID, LOAD_DT and applicable transaction attributes.
+
+Table B – receiving activity
+
+Validates whether subsequent activity has been received.
+
+DISPUTE_ID, LOAD_DT and applicable transaction attributes.
+
+As-of date
+
+Cutoff for determining whether activity is available or future-dated.
+
+Reconciliation processing date.
+
+ 
+
+The core analytical grain is one latest-state record per DISPUTE_ID. Historical records remain available for traceability but must not be counted as separate current disputes.
+
+3. Data preparation and analytical sequence
+3.1 Consolidate rejected records
+The rejected history is populated from rejection-processing outputs. The implementation discussed combines the rejected-dispute DataFrame with the duplicate-count/rejected-record DataFrame, creates a temporary view, and appends the combined records to ATM_ADJUSTMENTS_REJECTED_DATA. Newly inserted records receive REPROCESSING_REQUIRED = 'YES' by default.
+
+3.2 Identify the latest record per dispute
+Because one dispute can appear in multiple processing cycles, records are ranked by DISPUTE_ID and LOAD_DT descending. The highest-ranked record represents the latest known state.
+
+WITH ranked_rejects AS (
+   SELECT r.*,
+          ROW_NUMBER() OVER (
+              PARTITION BY dispute_id
+              ORDER BY load_dt DESC
+          ) AS rn
+   FROM COMP_DB_COLLAB.LAB_CTR_DA.ATM_ADJUSTMENTS_REJECTED_DATA r
+),
+latest_reject AS (
+   SELECT * FROM ranked_rejects WHERE rn = 1
+)
+SELECT * FROM latest_reject;
+
+ 
+
+If multiple records can share the same DISPUTE_ID and LOAD_DT, add a deterministic tie-breaker such as a source timestamp, sequence number, or unique record identifier.
+
+3.3 Apply reprocessing eligibility
+After selecting the latest record, evaluate REPROCESSING_REQUIRED. YES remains in the active reconciliation population. NO is excluded from active reprocessing analysis and tracked separately as an exception. Ranking must occur before filtering; otherwise an older YES record can incorrectly reappear after a newer NO record is filtered out.
+
+Latest flag
+
+Analytical treatment
+
+YES
+
+Include in active reconciliation and subsequent Table A/Table B analysis.
+
+NO
+
+Exclude from active follow-up; retain in a separate exception count/report.
+
+NULL
+
+Apply the approved data-quality rule; preferably prevent NULL through insert/update controls.
+
+ 
+
+The NO value is a manual operational decision based on Retail confirmation. A later run must not reset an existing latest NO to YES. The YES default applies to new records and must not overwrite a previously established manual exception.
+
+4. Subsequent activity analysis
+4.1 Identify the next qualifying Table A load date
+For each eligible dispute, identify the earliest Table A LOAD_DT strictly later than the relevant rejected LOAD_DT. MIN(LOAD_DT) identifies the next qualifying source cycle and prevents the original rejected cycle from being matched to itself.
+
+SELECT r.dispute_id,
+      r.load_dt AS rejected_load_dt,
+      MIN(a.load_dt) AS next_a_load_dt
+FROM active_latest_reject r
+LEFT JOIN table_a a
+ ON a.dispute_id = r.dispute_id
+AND a.load_dt > r.load_dt
+GROUP BY r.dispute_id, r.load_dt;
+
+ 
+
+This is a conceptual pattern. Use the actual production anchor record and join keys. If matching requires account number, transaction date/type, or other attributes, include the approved keys to avoid linking unrelated activity.
+
+4.2 Evaluate the as-of date
+Compare the next Table A load date with the reconciliation as-of date. A future load date is not yet available for the current run. A load date on or before the as-of date is eligible for receiving validation.
+
+As-of date
+
+Next Table A load date
+
+Interpretation
+
+09/25/2026
+
+09/26/2026
+
+Future source activity; Pending Processing.
+
+09/25/2026
+
+09/24/2026
+
+Source activity is available by cutoff; check Table B receipt.
+
+09/25/2026
+
+No qualifying date
+
+No subsequent Table A activity identified.
+
+ 
+
+4.3 Validate receiving activity in Table B
+When the next qualifying Table A load date is on or before the as-of date, check Table B for corresponding receiving activity. If the expected receiving activity is not present, the dispute remains Pending Receiving. If receiving activity is present, capture the first qualifying receiving load date and evaluate whether another receiving/processing cycle remains outstanding under the deployed business rule. The exact Table A-to-Table B matching keys and treatment of an existing Table B record must follow the production query.
+
+5. Reconciliation status derivation
+Status
+
+Data condition
+
+Interpretation
+
+Pending Processing
+
+Next qualifying Table A LOAD_DT is later than the as-of date.
+
+Next source load is future-dated and not yet available for this run.
+
+Pending Receiving
+
+Table A activity is available by the as-of date, but corresponding Table B receipt is not confirmed or the expected receiving cycle remains outstanding.
+
+Upstream activity exists; receiving confirmation is pending.
+
+Completed Adjustment
+
+No subsequent qualifying Table A activity is identified after the relevant rejected load date.
+
+No further qualifying source activity is identified under the current rule.
+
+Reprocessing Not Required
+
+Latest REPROCESSING_REQUIRED = NO.
+
+Retail-confirmed exception; excluded from active follow-up and reported separately.
+
+ 
+
+Completed Adjustment is a calculated outcome based on the absence of subsequent qualifying Table A activity. It is not, by itself, proof that an adjustment was successfully applied to the original Scout transaction. Successful application should be confirmed from an authoritative processing-success indicator if required.
+
+6. First receiving date analysis
+For disputes with qualifying receiving activity, capture the first relevant Table B LOAD_DT. Restrict the calculation to relevant post-rejection activity so an older historical receiving date is not returned.
+
+SELECT dispute_id,
+      MIN(load_dt) AS first_received_load_dt
+FROM qualifying_post_rejection_table_b_activity
+GROUP BY dispute_id;
+
+ 
+
+This date supports traceability and aging analysis. It is different from the latest Table B load date: it identifies when the item first appeared in the receiving population.
+
+7. Dispute-level and batch-level analysis
+7.1 Dispute-level output
+The detail output should contain one row per latest eligible dispute, including rejected load date, next qualifying Table A load date, first relevant receiving date, reconciliation status, reprocessing flag, and Retail comments where available.
+
+Dispute ID
+
+Rejected load
+
+Next A load
+
+First received
+
+Status
+
+Flag
+
+D1001
+
+09/15/2026
+
+09/26/2026
+
+—
+
+Pending Processing
+
+YES
+
+D1002
+
+09/15/2026
+
+09/20/2026
+
+—
+
+Pending Receiving
+
+YES
+
+D1003
+
+09/15/2026
+
+—
+
+—
+
+Completed Adjustment*
+
+YES
+
+D1004
+
+09/15/2026
+
+—
+
+—
+
+Reprocessing Not Required
+
+NO
+
+ 
+
+*Illustrative records only. Actual output depends on source data and production logic.
+
+7.2 Batch-level aggregation
+Aggregate latest-state disputes by rejected LOAD_DT (or the approved batch/cycle proxy). Count disputes by status and show NO exceptions separately. Counts must be based on one latest-state row per dispute, not all historical rows.
+
+Illustrative batch
+
+Total
+
+Pending Processing
+
+Pending Receiving
+
+Completed
+
+NO exceptions
+
+09/15/2026 example
+
+33
+
+0
+
+4
+
+29
+
+0
+
+Other discussed example
+
+55
+
+12
+
+4
+
+39
+
+8*
+
+ 
+
+*The 55 / 12 / 4 / 39 / 8 figures were discussed as illustrative population counts. Confirm whether NO is included in the total or presented in addition to it before publishing; avoid overlapping counts.
+
+7.3 Recommended output attributes
+• Dispute ID and relevant transaction identifiers.
+• Rejected load date and latest record load date.
+• Next qualifying Table A load date.
+• First qualifying Table B receiving date, where available.
+• Reconciliation status and reprocessing flag.
+• Retail comments and response date.
+• As-of date / reconciliation run date.
+8. Data quality and validation analysis
+• Uniqueness: latest-state dataset contains no more than one row per DISPUTE_ID.
+• Load-date sequencing: NEXT_A_LOAD_DT is strictly later than the relevant rejected LOAD_DT.
+• As-of date: future-dated source records are not classified as already available.
+• Receiving validation: Table B matching uses approved keys and the relevant post-rejection cycle.
+• Flag integrity: new records default to YES and existing latest NO values are not overwritten.
+• Status completeness: every active eligible dispute receives an expected status or a visible review exception.
+• Batch reconciliation: status counts reconcile to the latest eligible population, with NO exceptions shown separately and without double counting.
+• Historical stability: reruns preserve manual exception decisions and historical records.
+9. Analytical test scenarios
+Test scenario
+
+Expected result
+
+Next A load is after the as-of date.
+
+Pending Processing.
+
+Next A load is on/before as-of date; corresponding B receipt absent.
+
+Pending Receiving.
+
+No later A load exists.
+
+Completed Adjustment under current no-subsequent-activity rule.
+
+Older row YES; latest row NO.
+
+Latest state is NO; exclude from active population.
+
+Older row NO; latest row YES.
+
+Latest state is YES; include in active population.
+
+Several historical rows exist for one dispute.
+
+Count one latest-state dispute.
+
+Multiple rows share dispute ID and load date.
+
+Apply deterministic tie-breaker.
+
+Batch contains only latest NO records.
+
+Keep batch visible in exception summary.
+
+ 
+
+10. Analytical output and operational use
+The analysis produces a current-state view of eligible rejected ATM adjustment disputes and a separate view of Retail-confirmed exceptions. Operations can use the results to prioritize pending items, identify records awaiting receiving confirmation, review batch-level outstanding counts, and maintain a documented decision for disputes that do not require further reprocessing.
+
+The analysis supports traceability over rejected ATM adjustments and oversight of data used in downstream CTR processing. It is a reconciliation and monitoring mechanism; it does not replace the adjustment process or independently certify regulatory filing decisions.
+
+11. Assumptions to validate against production
+• Confirm physical Table A and Table B names and their exact upstream/receiving roles.
+• Confirm the production anchor record used for rejected LOAD_DT.
+• Confirm all Table A-to-Table B matching keys and whether DISPUTE_ID alone is sufficient.
+• Confirm the tie-breaker when multiple rows share DISPUTE_ID and LOAD_DT.
+• Confirm whether Pending Receiving means no corresponding B record or a further receiving cycle remains outstanding.
+• Confirm the exact production definition of Completed Adjustment.
+• Confirm the as-of date offset used by the scheduled run.
+• Confirm whether NO exception counts are included in or shown in addition to total batch counts.
+
