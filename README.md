@@ -1,4 +1,136 @@
 
+function compareTwoFiles() {
+
+  const file1Id = 'ENTER_FILE_1_ID';
+  const file2Id = 'ENTER_FILE_2_ID';
+
+  const file1 = SpreadsheetApp.openById(file1Id);
+  const file2 = SpreadsheetApp.openById(file2Id);
+
+  const sheet1 = file1.getSheets()[0];
+  const sheet2 = file2.getSheets()[0];
+
+  const data1 = sheet1.getDataRange().getValues();
+  const data2 = sheet2.getDataRange().getValues();
+
+  const headers = [
+    'Row Number',
+    'Column Name',
+    'File 1 Value',
+    'File 2 Value',
+    'Status'
+  ];
+
+  const results = [headers];
+
+  const maxRows = Math.max(data1.length, data2.length);
+  const maxCols = Math.max(
+    data1[0].length,
+    data2[0].length
+  );
+
+  let matchCount = 0;
+  let mismatchCount = 0;
+  let additionalRows = 0;
+
+  // Start at row 2 to skip headers
+  for (let r = 1; r < maxRows; r++) {
+
+    // Additional row in File 2
+    if (r >= data1.length) {
+
+      additionalRows++;
+
+      for (let c = 0; c < maxCols; c++) {
+
+        results.push([
+          r + 1,
+          data2[0][c] || 'Column ' + (c + 1),
+          '',
+          data2[r][c] ?? '',
+          'ONLY IN FILE 2'
+        ]);
+      }
+
+      continue;
+    }
+
+    // Compare each cell
+    for (let c = 0; c < maxCols; c++) {
+
+      const value1 = data1[r][c] ?? '';
+      const value2 = data2[r]?.[c] ?? '';
+
+      const columnName =
+        data1[0][c] || 'Column ' + (c + 1);
+
+      let status;
+
+      if (String(value1).trim() === String(value2).trim()) {
+        status = 'MATCH';
+        matchCount++;
+      } else {
+        status = 'MISMATCH';
+        mismatchCount++;
+      }
+
+      results.push([
+        r + 1,
+        columnName,
+        value1,
+        value2,
+        status
+      ]);
+    }
+  }
+
+  // Create comparison report
+  const report = SpreadsheetApp.create(
+    'File 1 vs File 2 Comparison'
+  );
+
+  const outputSheet = report.getActiveSheet();
+  outputSheet.setName('Comparison Results');
+
+  outputSheet.getRange(
+    1, 1, results.length, headers.length
+  ).setValues(results);
+
+  // Format header
+  outputSheet.getRange(1, 1, 1, 5)
+    .setFontWeight('bold');
+
+  // Highlight differences
+  for (let i = 1; i < results.length; i++) {
+
+    const status = results[i][4];
+
+    if (status === 'MISMATCH') {
+      outputSheet.getRange(i + 1, 5)
+        .setBackground('#f4cccc');
+    }
+
+    if (status === 'ONLY IN FILE 2') {
+      outputSheet.getRange(i + 1, 5)
+        .setBackground('#fff2cc');
+    }
+  }
+
+  outputSheet.setFrozenRows(1);
+  outputSheet.autoResizeColumns(1, 5);
+
+  Logger.log('Comparison completed');
+  Logger.log('Matching cells: ' + matchCount);
+  Logger.log('Mismatched cells: ' + mismatchCount);
+  Logger.log('Additional rows in File 2: ' + additionalRows);
+  Logger.log('Report: ' + report.getUrl());
+}
+
+
+
+
+
+
 
 function compareTwoFiles() {
 
