@@ -1,3 +1,101 @@
+ATM ADJUSTMENTS RECONCILIATION AND TRACKING REPORT
+
+# =============================================================================
+
+#
+
+# BUSINESS PURPOSE:
+
+# This process tracks ATM adjustment disputes that were rejected during
+
+# the ATM adjustment processing cycle and require further reprocessing
+
+# or follow-up with Retail Operations.
+
+#
+
+# The reconciliation process identifies whether a rejected dispute has
+
+# subsequently appeared in the Retail ATM claims source dataset.
+
+#
+
+# DRIVING TABLE:
+
+# COMP_DB_COLLAB.LAB_CTR_DA.ATM_ADJUSTMENTS_REJECTED_DATA_NEW
+
+#
+
+# This table contains the rejected ATM adjustment records and serves as
+
+# the starting point for the reconciliation.
+
+#
+
+# LOOKUP TABLE (TABLE A):
+
+# BARC_DB_COLLAB.LAB_FRAUD_NPI.ATM_ON_US_CASH_CLAIMS_CTR_REPORT
+
+#
+
+# This table is used to identify whether a rejected dispute has appeared
+
+# again in a subsequent Retail claims load.
+
+#
+
+# RECONCILIATION LOGIC:
+
+# 1. Identify the latest rejected record for each DISPUTE_ID.
+
+# 2. Consider only records flagged REPROCESSING_REQUIRED = 'YES'.
+
+# 3. Find the next occurrence of the dispute in the Retail claims source
+
+#    after its rejected LOAD_DT.
+
+# 4. Determine the current status based on the next source LOAD_DT and
+
+#    the processing date.
+
+# 5. Generate dispute-level and batch-level reconciliation reports.
+
+#
+
+# STATUS DEFINITIONS:
+
+# - Pending Receiving:
+
+#   No subsequent record has been identified in the Retail claims source.
+
+#
+
+# - Pending Processing:
+
+#   A subsequent source record exists, but its LOAD_DT is after the
+
+#   processing cut-off date.
+
+#
+
+# - Completed Adjustment:
+
+#   A subsequent source record exists on or before the processing date.
+
+#   Table B is not required as a separate completion condition.
+
+#
+
+# OUTPUT:
+
+# One Excel workbook containing:
+
+# 1. Recon_Dispute_Rep
+
+
+
+
+
 
 function compareTwoFiles() {
 
